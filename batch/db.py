@@ -1,13 +1,16 @@
 import json
 import os
 import uuid
+from pathlib import Path
 
 try:
     import psycopg2
 except ImportError:
     psycopg2 = None
 
-BATCH_WRITER_LOCK_KEY = 72003
+BATCH_WRITER_LOCK_KEY = int(
+    (Path(__file__).resolve().parents[1] / "internal/store/batch_writer_lock_key.txt").read_text()
+)
 
 
 class BatchCoordinator:

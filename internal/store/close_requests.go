@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 
@@ -20,7 +21,10 @@ type CloseRequest struct {
 
 var ErrCloseConflict = errors.New("close request conflict or day out of order")
 
-// RequestClose persists a manifest without sealing the day. Identical retries
+//go:embed batch_writer_lock_key.txt
+var batchWriterLockKey string
+
+// RequestClose persists a manifest and seals the day. Identical retries
 // return its current state, even after the day has closed.
 func (s *Store) RequestClose(ctx context.Context, runID, day string, request CloseRequest) (string, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -28,8 +32,12 @@ func (s *Store) RequestClose(ctx context.Context, runID, day string, request Clo
 		return "", err
 	}
 	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, batchWriterLockKey); err != nil {
+		return "", err
+	}
 	var manifest []byte
-	if err = tx.QueryRowContext(ctx, `SELECT config_json FROM runs WHERE run_id=$1 FOR UPDATE`, runID).Scan(&manifest); err != nil {
+	var epoch int64
+	if err = tx.QueryRowContext(ctx, `SELECT config_json, seal_epoch FROM runs WHERE run_id=$1 FOR UPDATE`, runID).Scan(&manifest, &epoch); err != nil {
 		return "", err
 	}
 	var run auth.Run
@@ -50,13 +58,15 @@ func (s *Store) RequestClose(ctx context.Context, runID, day string, request Clo
 		if previous != request {
 			return "", ErrCloseConflict
 		}
-		return state, tx.Commit()
+		if state != "OPEN" {
+			return state, tx.Commit()
+		}
 	}
 	var earliest bool
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(min(calendar.day)::date=$2::date, false)
 		FROM generate_series($3::date, $2::date, interval '1 day') AS calendar(day)
 		LEFT JOIN close_days c ON c.run_id=$1 AND c.day=calendar.day::date
-		WHERE COALESCE(c.state, 'OPEN')='OPEN'`, runID, day, run.Day).Scan(&earliest)
+		WHERE COALESCE(c.state, 'OPEN')<>'COMPLETE'`, runID, day, run.Day).Scan(&earliest)
 	if err != nil {
 		return "", err
 	}
@@ -67,10 +77,14 @@ func (s *Store) RequestClose(ctx context.Context, runID, day string, request Clo
 	if err != nil {
 		return "", err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO close_days(run_id, day, request_json) VALUES($1, $2, $3)
-		ON CONFLICT(run_id, day) DO UPDATE SET request_json=excluded.request_json, updated_at=clock_timestamp()`, runID, day, data)
+	_, err = tx.ExecContext(ctx, `INSERT INTO close_days(run_id, day, request_json, state, sealed_epoch) VALUES($1, $2, $3, 'CLOSING', $4)
+		ON CONFLICT(run_id, day) DO UPDATE SET request_json=excluded.request_json, state=excluded.state,
+		sealed_epoch=excluded.sealed_epoch, updated_at=clock_timestamp()`, runID, day, data, epoch)
 	if err != nil {
 		return "", err
 	}
-	return state, tx.Commit()
+	if _, err = tx.ExecContext(ctx, `UPDATE runs SET seal_epoch=seal_epoch+1 WHERE run_id=$1`, runID); err != nil {
+		return "", err
+	}
+	return "CLOSING", tx.Commit()
 }

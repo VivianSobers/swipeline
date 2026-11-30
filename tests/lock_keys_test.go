@@ -4,6 +4,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -18,13 +19,13 @@ func TestAdvisoryLockKeysSeparated(t *testing.T) {
 		}
 	}
 
-	batchPath := "../batch/db.py"
+	batchPath := "../internal/store/batch_writer_lock_key.txt"
 	batchData, err := os.ReadFile(batchPath)
 	if err != nil {
-		batchPath = "batch/db.py"
+		batchPath = "internal/store/batch_writer_lock_key.txt"
 		batchData, err = os.ReadFile(batchPath)
 		if err != nil {
-			t.Fatalf("failed to read batch/db.py: %v", err)
+			t.Fatalf("failed to read shared batch writer lock key: %v", err)
 		}
 	}
 
@@ -49,16 +50,10 @@ func TestAdvisoryLockKeysSeparated(t *testing.T) {
 		t.Fatalf("expected gateway admission lock key 72002 in store.go, found keys: %v", gatewayKeys)
 	}
 
-	// 2. Read the Python constant from batch/db.py
-	reBatch := regexp.MustCompile(`(?m)^BATCH_WRITER_LOCK_KEY\s*=\s*(\d+)`)
-	batchMatch := reBatch.FindStringSubmatch(string(batchData))
-	if len(batchMatch) < 2 {
-		t.Fatal("failed to find BATCH_WRITER_LOCK_KEY named constant in batch/db.py")
-	}
-
-	batchKey, err := strconv.Atoi(batchMatch[1])
+	// 2. Read the key shared by closing and batch ingestion.
+	batchKey, err := strconv.Atoi(strings.TrimSpace(string(batchData)))
 	if err != nil {
-		t.Fatalf("invalid BATCH_WRITER_LOCK_KEY %q: %v", batchMatch[1], err)
+		t.Fatalf("invalid batch writer lock key %q: %v", batchData, err)
 	}
 
 	// 3. Fail while they are equal: batch writer lock must not block gateway admissions

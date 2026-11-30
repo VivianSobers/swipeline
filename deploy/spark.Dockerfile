@@ -38,6 +38,7 @@ COPY batch/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY batch /app/batch
+COPY internal/store/batch_writer_lock_key.txt /app/internal/store/batch_writer_lock_key.txt
 
 RUN mkdir -p "${SPARK_HOME}/conf"
 COPY deploy/spark/spark-defaults.conf ${SPARK_HOME}/conf/spark-defaults.conf

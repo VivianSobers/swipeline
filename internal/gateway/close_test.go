@@ -39,7 +39,7 @@ func TestCloseRequestHTTP(t *testing.T) {
 			}
 		}
 	}
-	post(s, path, "OPEN", request, http.StatusAccepted)
+	post(s, path, "CLOSING", request, http.StatusAccepted)
 	var stored map[string]any
 	var raw []byte
 	if err := s.DB.DB.QueryRow(`SELECT request_json FROM close_days WHERE run_id=$1 AND day=$2`, run.ID, run.Day).Scan(&raw); err != nil {
@@ -53,7 +53,7 @@ func TestCloseRequestHTTP(t *testing.T) {
 			t.Fatalf("stored %s=%v, want %v", key, stored[key], want)
 		}
 	}
-	post(&Service{DB: s.DB}, path, "OPEN", raw, http.StatusAccepted)
+	post(&Service{DB: s.DB}, path, "CLOSING", raw, http.StatusAccepted)
 	for _, key := range []string{"highest_seq", "decision_count", "lifecycle_count", "decision_digest", "lifecycle_digest", "content_digest"} {
 		changed := closeBody()
 		if strings.HasSuffix(key, "digest") {
@@ -68,6 +68,12 @@ func TestCloseRequestHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		post(s, path, state, request, http.StatusAccepted)
+	}
+	var epoch, sealed int64
+	err := s.DB.DB.QueryRow(`SELECT r.seal_epoch, c.sealed_epoch FROM runs r
+		JOIN close_days c USING(run_id) WHERE r.run_id=$1 AND c.day=$2`, run.ID, run.Day).Scan(&epoch, &sealed)
+	if err != nil || epoch != 1 || sealed != 0 {
+		t.Fatalf("retries changed seal: epoch=%d sealed=%d err=%v", epoch, sealed, err)
 	}
 }
 
