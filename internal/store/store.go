@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"encoding/json"
@@ -396,6 +397,9 @@ func (s *Store) ReceiveLifecycle(ctx context.Context, e lifecycle.Event) (lifecy
 		return lifecycle.Receipt{}, err
 	}
 	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, batchWriterLockKey); err != nil {
+		return lifecycle.Receipt{}, err
+	}
 
 	// 1. Query authorization under exclusive row lock.
 	var requestJSONRaw, finalJSONRaw []byte
@@ -476,7 +480,8 @@ func (s *Store) ReceiveLifecycle(ctx context.Context, e lifecycle.Event) (lifecy
 		WHERE event_id = $1
 	`, e.EventID).Scan(&existingHash, &existingSealEpoch, &existingCloseDay, &existingReceivedAt)
 	if err == nil {
-		if existingHash != e.PayloadHash {
+		e.SealEpoch, e.CloseDay = existingSealEpoch, existingCloseDay
+		if existingHash != fmt.Sprintf("%x", sha256.Sum256(lifecycle.Canonical(e))) {
 			return lifecycle.Receipt{}, ErrLifecycleConflict
 		}
 		return lifecycle.Receipt{
@@ -505,6 +510,19 @@ func (s *Store) ReceiveLifecycle(ctx context.Context, e lifecycle.Event) (lifecy
 		return lifecycle.Receipt{}, ErrLifecycleConflict
 	}
 
+	err = tx.QueryRowContext(ctx, `WITH RECURSIVE calendar(day) AS (
+		SELECT $2::date
+		UNION ALL
+		SELECT day+1 FROM calendar WHERE EXISTS (
+			SELECT 1 FROM close_days c WHERE c.run_id=$1 AND c.day=calendar.day AND c.state<>'OPEN')
+	)
+	SELECT r.seal_epoch, max(calendar.day)::text FROM runs r CROSS JOIN calendar
+	WHERE r.run_id=$1 GROUP BY r.seal_epoch`, e.RunID, e.AuthorizationDate).Scan(&e.SealEpoch, &e.CloseDay)
+	if err != nil {
+		return lifecycle.Receipt{}, err
+	}
+	e.PayloadHash = fmt.Sprintf("%x", sha256.Sum256(lifecycle.Canonical(e)))
+
 	// 5. Insert into lifecycle_receipts.
 	payloadJSON, err := json.Marshal(e)
 	if err != nil {
@@ -516,7 +534,7 @@ func (s *Store) ReceiveLifecycle(ctx context.Context, e lifecycle.Event) (lifecy
 		INSERT INTO lifecycle_receipts(event_id, transaction_id, payload_hash, payload_json, seal_epoch, close_day)
 		VALUES($1, $2, $3, $4, $5, $6::date)
 		RETURNING floor(extract(epoch FROM created_at)*1000)::bigint
-	`, e.EventID, e.TransactionID, e.PayloadHash, payloadJSON, authSealEpoch, authCloseDay).Scan(&receivedAt)
+	`, e.EventID, e.TransactionID, e.PayloadHash, payloadJSON, e.SealEpoch, e.CloseDay).Scan(&receivedAt)
 	if err != nil {
 		return lifecycle.Receipt{}, err
 	}
@@ -545,8 +563,8 @@ func (s *Store) ReceiveLifecycle(ctx context.Context, e lifecycle.Event) (lifecy
 
 	return lifecycle.Receipt{
 		EventID:    e.EventID,
-		SealEpoch:  authSealEpoch,
-		CloseDay:   authCloseDay,
+		SealEpoch:  e.SealEpoch,
+		CloseDay:   e.CloseDay,
 		ReceivedAt: receivedAt,
 	}, nil
 }
