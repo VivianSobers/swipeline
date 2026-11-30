@@ -306,6 +306,8 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ErrBusy) || errors.Is(err, store.ErrFull):
 			failure(w, http.StatusTooManyRequests, "RETRY_SAME_ID")
+		case errors.As(err, &pg) && pg.Code == "55000":
+			failure(w, http.StatusConflict, "DAY_CLOSED")
 		case errors.As(err, &pg) && pg.Code == "23505":
 			failure(w, http.StatusConflict, "PAYLOAD_CONFLICT")
 		default:
