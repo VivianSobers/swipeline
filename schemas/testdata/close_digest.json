@@ -1,0 +1,202 @@
+{
+  "encoding": "UTF-8 fields, each prefixed by its byte length as an unsigned 8-byte big-endian integer",
+  "ids": "SHA-256(run_id, day, kind, id); deduplicate by (kind, id), rejecting changed payload_hash",
+  "content": "SHA-256(id, payload_hash); payload_hash is lowercase hexadecimal text; same typed-ID deduplication",
+  "sum": "unsigned big-endian SHA-256 values summed modulo 2^256, encoded as 64 lowercase hexadecimal digits",
+  "vectors": [
+    {
+      "name": "empty",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [],
+      "ids": {
+        "count": 0,
+        "sum": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "content": {
+        "count": 0,
+        "sum": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "name": "single",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [
+        {
+          "kind": "decision",
+          "id": "a",
+          "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "ids": {
+        "count": 1,
+        "sum": "c2a796b361500b50ff42a7a58c951232f11dc5d1eba1a3c34bbda10885144786"
+      },
+      "content": {
+        "count": 1,
+        "sum": "09fa8a1eda33c9b3a31ac03ce92612b3765cc8e726668742babded83dea4882f"
+      }
+    },
+    {
+      "name": "duplicate",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [
+        {
+          "kind": "decision",
+          "id": "a",
+          "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": "decision",
+          "id": "a",
+          "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "ids": {
+        "count": 1,
+        "sum": "c2a796b361500b50ff42a7a58c951232f11dc5d1eba1a3c34bbda10885144786"
+      },
+      "content": {
+        "count": 1,
+        "sum": "09fa8a1eda33c9b3a31ac03ce92612b3765cc8e726668742babded83dea4882f"
+      }
+    },
+    {
+      "name": "forward",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [
+        {
+          "kind": "decision",
+          "id": "a",
+          "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": "lifecycle",
+          "id": "b",
+          "payload_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "kind": "decision",
+          "id": "c",
+          "payload_hash": "2222222222222222222222222222222222222222222222222222222222222222"
+        },
+        {
+          "kind": "lifecycle",
+          "id": "d",
+          "payload_hash": "3333333333333333333333333333333333333333333333333333333333333333"
+        }
+      ],
+      "ids": {
+        "count": 4,
+        "sum": "716e119842088237360284ae702d53dc5e9d9426d6964eb94ede0f6ae9eb81bd"
+      },
+      "content": {
+        "count": 4,
+        "sum": "3846e19383dd25226e5613f0dc66155a596d71825d3d0a1a2825bcbdef658421"
+      }
+    },
+    {
+      "name": "reverse",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [
+        {
+          "kind": "lifecycle",
+          "id": "d",
+          "payload_hash": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        {
+          "kind": "decision",
+          "id": "c",
+          "payload_hash": "2222222222222222222222222222222222222222222222222222222222222222"
+        },
+        {
+          "kind": "lifecycle",
+          "id": "b",
+          "payload_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "kind": "decision",
+          "id": "a",
+          "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "ids": {
+        "count": 4,
+        "sum": "716e119842088237360284ae702d53dc5e9d9426d6964eb94ede0f6ae9eb81bd"
+      },
+      "content": {
+        "count": 4,
+        "sum": "3846e19383dd25226e5613f0dc66155a596d71825d3d0a1a2825bcbdef658421"
+      }
+    },
+    {
+      "name": "changed_payload",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [
+        {
+          "kind": "decision",
+          "id": "a",
+          "payload_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "ids": {
+        "count": 1,
+        "sum": "c2a796b361500b50ff42a7a58c951232f11dc5d1eba1a3c34bbda10885144786"
+      },
+      "content": {
+        "count": 1,
+        "sum": "bf21974db6060b0a28129e5294619c8c594c227096f759382b46e4bea4414b83"
+      }
+    },
+    {
+      "name": "typed_same_id",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [
+        {
+          "kind": "decision",
+          "id": "a",
+          "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": "lifecycle",
+          "id": "a",
+          "payload_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      ],
+      "ids": {
+        "count": 2,
+        "sum": "2c2cd77a04302ab5f844fa2a97c61d74c81c728cf45c6192759d3bbdc3a4bb40"
+      },
+      "content": {
+        "count": 2,
+        "sum": "19ab6c6ef1a44ac7e5ee97a34f16aad49f193ae9d2d93aa64449df1bf3c91c78"
+      }
+    },
+    {
+      "name": "utf8",
+      "run_id": "golden",
+      "day": "2026-10-08",
+      "entries": [
+        {
+          "kind": "決定",
+          "id": "é",
+          "payload_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "ids": {
+        "count": 1,
+        "sum": "9a576ac38eb748195bc8b7098cc4c8ac4364187bde0a24ec0ad0836218c15faa"
+      },
+      "content": {
+        "count": 1,
+        "sum": "0ca3c8c1389ce8ce417c76245c47b36f2ea2b3a81fa80a9edf303a26ce045b25"
+      }
+    }
+  ]
+}
