@@ -1,6 +1,16 @@
 import hashlib
 import json
 
+from batch.close_digest import compute
+
+
+POSTING_CONTENT_FIELDS = (
+    "posting_id", "posting_revision", "event_id", "transaction_id", "run_id",
+    "issuer_bank_id", "acquirer_bank_id", "currency", "signed_principal",
+    "signed_interchange", "fee_schedule_version", "original_business_date",
+    "posting_date", "adjustment_reason",
+)
+
 
 def calculate_interchange_fee(amount_minor: int) -> int:
     """Calculates 150 bps interchange fee using exact integer arithmetic and round-half-up."""
@@ -69,6 +79,31 @@ def reconstruct_postings(
     if any(p.get("posting_id") not in expected_ids for p in existing_postings.values()):
         raise RuntimeError("Unexpected persisted posting outside accepted chain")
     return postings
+
+
+def verify_day_postings(run_id, day, states, accepted, actual):
+    """Compare independently reconstructed monetary rows with a day's stored content."""
+    expected = [p for tid, tx in states.items() if tx["run_id"] == run_id
+                for p in reconstruct_postings(tx, accepted.get(tid, []), {}, "", day)
+                if p["posting_date"] == day]
+    actual = [p for p in actual if p["run_id"] == run_id and p["posting_date"] == day]
+
+    def digest(rows):
+        entries = []
+        for row in rows:
+            content = json.dumps({key: row.get(key) for key in POSTING_CONTENT_FIELDS},
+                                 sort_keys=True, separators=(",", ":"))
+            entries.append({"kind": "posting", "id": row["posting_id"],
+                            "payload_hash": hashlib.sha256(content.encode("utf-8")).hexdigest()})
+        return compute(run_id, day, entries)
+
+    expected_ids, expected_content = digest(expected)
+    actual_ids, actual_content = digest(actual)
+    if (len(actual) != len(expected) or actual_ids != expected_ids
+            or actual_content != expected_content):
+        raise ValueError(f"Posting mismatch: expected count={len(expected)} digest={expected_content['sum']}; "
+                         f"actual count={len(actual)} digest={actual_content['sum']}")
+    return expected_content
 
 
 def upsert_postings(

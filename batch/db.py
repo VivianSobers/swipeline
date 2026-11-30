@@ -156,6 +156,12 @@ class BatchCoordinator:
             cur.execute("SELECT starting_offsets FROM ingest_batches WHERE state != 'COMPLETE'")
             return [row[0] for row in cur.fetchall()]
 
+    def block_close_day(self, run_id: str, day: str, reason: str) -> None:
+        conn = self._get_connection()
+        with conn.cursor() as cur:
+            cur.execute("""UPDATE close_days SET blocked_reason = %s, updated_at = clock_timestamp()
+                WHERE run_id = %s AND day = %s AND state = 'CLOSING'""", (reason, run_id, day))
+
     def persist_posting_assignments(self, batch_id: str, assignments: dict) -> dict:
         """Persist full missing posting rows before writes, preserving earlier assignments."""
         conn = self._get_connection()

@@ -7,6 +7,7 @@ import time
 import threading
 
 from batch.db import BatchCoordinator, BATCH_WRITER_LOCK_KEY
+from batch.postings import verify_day_postings
 
 try:
     from batch.hudi_tables import (
@@ -107,7 +108,7 @@ def _offsets_cover(actual, required):
 
 
 def poll_close_days(spark, coordinator, brokers=None):
-    """Capture stable canonical frontiers and return days ready for posting verification."""
+    """Capture stable canonical frontiers and verify postings before returning ready days."""
     brokers = brokers or os.environ.get("KAFKA_BROKERS", "kafka:9092")
     if not coordinator.acquire_advisory_lock(BATCH_WRITER_LOCK_KEY):
         return []
@@ -135,6 +136,15 @@ def poll_close_days(spark, coordinator, brokers=None):
             if any(start < offsets.get(topic, {}).get(partition, 0)
                    for batch in coordinator.get_incomplete_batch_offsets()
                    for topic, parts in batch.items() for partition, start in parts.items()):
+                continue
+            history = read_snapshot(spark, TABLE_LEDGER_EVENTS, set(), "event_id")
+            events = [row for row in history.values() if row["run_id"] == day["run_id"]]
+            states, accepted = reconstruct_transaction_chains(spark, events)
+            actual = read_snapshot(spark, TABLE_SETTLEMENT_POSTINGS, set(), "posting_id")
+            try:
+                verify_day_postings(day["run_id"], day["day"], states, accepted, list(actual.values()))
+            except ValueError as exc:
+                coordinator.block_close_day(day["run_id"], day["day"], str(exc))
                 continue
             ready.append((day["run_id"], day["day"]))
         return ready

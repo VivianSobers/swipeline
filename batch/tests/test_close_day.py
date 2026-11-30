@@ -51,6 +51,11 @@ class CloseTable:
 
 
 class TestCloseDay(unittest.TestCase):
+    def setUp(self):
+        snapshot = patch.object(worker, "read_snapshot", return_value={})
+        snapshot.start()
+        self.addCleanup(snapshot.stop)
+
     def test_capture_once_and_wait_for_every_partition_and_partial_batch(self):
         table = CloseTable()
         with patch.object(worker, "get_kafka_end_offsets", side_effect=[
