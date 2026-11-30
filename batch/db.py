@@ -127,6 +127,35 @@ class BatchCoordinator:
                 else json.loads(ending_offsets)
             )
 
+    def get_closing_days(self) -> list[dict]:
+        conn = self._get_connection()
+        with conn.cursor() as cur:
+            cur.execute("""SELECT run_id, day::text, seal_offsets, canonical_offsets
+                FROM close_days WHERE state = 'CLOSING' AND seal_offsets IS NOT NULL
+                AND blocked_reason = '' ORDER BY day, run_id""")
+            return [dict(zip(("run_id", "day", "seal_offsets", "canonical_offsets"), row))
+                    for row in cur.fetchall()]
+
+    def persist_canonical_offsets(self, run_id: str, day: str, offsets: dict) -> dict:
+        conn = self._get_connection()
+        with conn.cursor() as cur:
+            cur.execute("""UPDATE close_days
+                SET canonical_offsets = COALESCE(canonical_offsets, %s::jsonb),
+                    updated_at = clock_timestamp()
+                WHERE run_id = %s AND day = %s AND state = 'CLOSING'
+                    AND seal_offsets IS NOT NULL AND blocked_reason = ''
+                RETURNING canonical_offsets""", (json.dumps(offsets), run_id, day))
+            row = cur.fetchone()
+            if not row:
+                raise RuntimeError("No drained closing day for canonical offsets")
+            return row[0]
+
+    def get_incomplete_batch_offsets(self) -> list[dict]:
+        conn = self._get_connection()
+        with conn.cursor() as cur:
+            cur.execute("SELECT starting_offsets FROM ingest_batches WHERE state != 'COMPLETE'")
+            return [row[0] for row in cur.fetchall()]
+
     def persist_posting_assignments(self, batch_id: str, assignments: dict) -> dict:
         """Persist full missing posting rows before writes, preserving earlier assignments."""
         conn = self._get_connection()

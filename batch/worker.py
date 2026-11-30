@@ -49,13 +49,16 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-def get_kafka_end_offsets(spark, brokers: str, topics: list[str]) -> dict:
-    """Fetches current end offsets for given topics from Kafka using KafkaConsumer via Spark JVM."""
+def get_kafka_end_offsets(spark, brokers: str, topics: list[str],
+                         isolation="read_committed", group_id=None) -> dict:
+    """Read Kafka end offsets, or a consumer group's checkpoint offsets."""
     try:
         jvm = spark.sparkContext._gateway.jvm
         props = jvm.java.util.Properties()
         props.put("bootstrap.servers", brokers)
-        props.put("isolation.level", "read_committed")
+        props.put("isolation.level", isolation)
+        if group_id:
+            props.put("group.id", group_id)
         props.put(
             "key.deserializer",
             "org.apache.kafka.common.serialization.ByteArrayDeserializer",
@@ -78,11 +81,14 @@ def get_kafka_end_offsets(spark, brokers: str, topics: list[str]) -> dict:
                                 pi.topic(), pi.partition()
                             )
                         )
-            end_map = consumer.endOffsets(tps)
+            end_map = (consumer.committed(jvm.java.util.HashSet(tps))
+                       if group_id else consumer.endOffsets(tps))
             res = {}
             for entry in end_map.entrySet():
                 tp = entry.getKey()
                 offset = entry.getValue()
+                if group_id:
+                    offset = int(offset.offset()) if offset is not None else -1
                 topic = tp.topic()
                 part = str(tp.partition())
                 if topic not in res:
@@ -93,6 +99,47 @@ def get_kafka_end_offsets(spark, brokers: str, topics: list[str]) -> dict:
             consumer.close()
     except Exception as e:
         raise RuntimeError("Failed to query Kafka offsets") from e
+
+
+def _offsets_cover(actual, required):
+    return all(end >= 0 and actual.get(topic, {}).get(partition, 0) >= end
+               for topic, partitions in required.items() for partition, end in partitions.items())
+
+
+def poll_close_days(spark, coordinator, brokers=None):
+    """Capture stable canonical frontiers and return days ready for posting verification."""
+    brokers = brokers or os.environ.get("KAFKA_BROKERS", "kafka:9092")
+    if not coordinator.acquire_advisory_lock(BATCH_WRITER_LOCK_KEY):
+        return []
+    try:
+        ready = []
+        for day in coordinator.get_closing_days():
+            offsets = day["canonical_offsets"]
+            if offsets is None:
+                seal = day["seal_offsets"]
+                raw = "swipeline.decisions.raw.v1"
+                if seal.get(raw):
+                    checkpoint = get_kafka_end_offsets(spark, brokers, [raw], group_id="swipeline-canonical-v1")
+                    if not _offsets_cover(checkpoint, {raw: seal[raw]}):
+                        continue
+                topics = ["swipeline.decisions.v1", "swipeline.lifecycle.v1"]
+                produced = get_kafka_end_offsets(spark, brokers, topics, isolation="read_uncommitted")
+                offsets = get_kafka_end_offsets(spark, brokers, topics)
+                if (any(not offsets.get(topic) or not produced.get(topic) for topic in topics)
+                        or not _offsets_cover(offsets, produced)
+                        or not _offsets_cover(offsets, {topics[1]: seal.get(topics[1], {})})):
+                    continue
+                offsets = coordinator.persist_canonical_offsets(day["run_id"], day["day"], offsets)
+            if not _offsets_cover(coordinator.get_latest_offsets(), offsets):
+                continue
+            if any(start < offsets.get(topic, {}).get(partition, 0)
+                   for batch in coordinator.get_incomplete_batch_offsets()
+                   for topic, parts in batch.items() for partition, start in parts.items()):
+                continue
+            ready.append((day["run_id"], day["day"]))
+        return ready
+    finally:
+        coordinator.release_advisory_lock(BATCH_WRITER_LOCK_KEY)
 
 
 def process_transactions(
@@ -406,6 +453,7 @@ def run_loop(
 
         try:
             run_batch(spark, coordinator)
+            poll_close_days(spark, coordinator)
         except Exception as e:
             logger.exception("Error running batch: %s", e)
             if once:
