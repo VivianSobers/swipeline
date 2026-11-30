@@ -1,0 +1,15 @@
+CREATE TABLE close_days(
+  run_id text NOT NULL REFERENCES runs,
+  day date NOT NULL,
+  state text NOT NULL DEFAULT 'OPEN' CHECK(state IN ('OPEN', 'CLOSING', 'FROZEN', 'COMPLETE')),
+  sealed_epoch bigint,
+  request_json jsonb,
+  seal_offsets jsonb,
+  canonical_offsets jsonb,
+  posting_instant text,
+  posting_count bigint,
+  posting_digest text,
+  positions_instant text,
+  positions_checksum text,
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY(run_id, day));

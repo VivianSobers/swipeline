@@ -86,6 +86,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
+// CloseDayState returns OPEN when no close manifest exists for the run and day.
+func (s *Store) CloseDayState(ctx context.Context, runID, day string) (string, error) {
+	var state string
+	err := s.DB.QueryRowContext(ctx, "SELECT state FROM close_days WHERE run_id=$1 AND day=$2", runID, day).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "OPEN", nil
+	}
+	return state, err
+}
+
 // Manifest returns a registered run; sql.ErrNoRows if there is none.
 func (s *Store) Manifest(ctx context.Context, id string) (auth.Run, error) {
 	var r auth.Run
