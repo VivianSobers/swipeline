@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -71,14 +72,26 @@ func verifyBarrier(ctx context.Context, tx *sql.Tx, runID, day string, epoch int
 }
 
 type CloseBarrierStatus struct {
-	State         string `json:"state"`
-	BlockedReason string `json:"blocked_reason"`
+	State            string          `json:"state"`
+	SealedEpoch      *int64          `json:"sealed_epoch"`
+	BlockedReason    string          `json:"blocked_reason"`
+	SealOffsets      json.RawMessage `json:"seal_offsets"`
+	CanonicalOffsets json.RawMessage `json:"canonical_offsets"`
+	DecisionCount    *int64          `json:"decision_count"`
+	LifecycleCount   *int64          `json:"lifecycle_count"`
+	PostingCount     *int64          `json:"posting_count"`
 }
 
 func (s *Store) CloseBarrierStatus(ctx context.Context, runID, day string) (CloseBarrierStatus, error) {
 	var status CloseBarrierStatus
-	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.state, 'OPEN'), COALESCE(c.blocked_reason, '')
+	var sealOffsets, canonicalOffsets []byte
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.state, 'OPEN'), c.sealed_epoch, COALESCE(c.blocked_reason, ''),
+		c.seal_offsets, c.canonical_offsets, (c.request_json->>'decision_count')::bigint,
+		(c.request_json->>'lifecycle_count')::bigint, c.posting_count
 		FROM runs r LEFT JOIN close_days c ON c.run_id=r.run_id AND c.day=$2
-		WHERE r.run_id=$1`, runID, day).Scan(&status.State, &status.BlockedReason)
+		WHERE r.run_id=$1`, runID, day).Scan(&status.State, &status.SealedEpoch, &status.BlockedReason,
+		&sealOffsets, &canonicalOffsets, &status.DecisionCount, &status.LifecycleCount, &status.PostingCount)
+	status.SealOffsets = sealOffsets
+	status.CanonicalOffsets = canonicalOffsets
 	return status, err
 }
