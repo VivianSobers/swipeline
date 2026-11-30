@@ -86,5 +86,8 @@ func (s *Store) RequestClose(ctx context.Context, runID, day string, request Clo
 	if _, err = tx.ExecContext(ctx, `UPDATE runs SET seal_epoch=seal_epoch+1 WHERE run_id=$1`, runID); err != nil {
 		return "", err
 	}
+	if err = verifyBarrier(ctx, tx, runID, day, epoch, request); err != nil {
+		return "", err
+	}
 	return "CLOSING", tx.Commit()
 }

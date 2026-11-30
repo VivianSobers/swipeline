@@ -223,6 +223,7 @@ func (s *Service) Handler() http.Handler {
 	})
 	m.HandleFunc("POST /v1/lifecycle", s.lifecycle)
 	m.HandleFunc("POST /v1/runs/{run}/days/{day}/close", s.closeDay)
+	m.HandleFunc("GET /v1/runs/{run}/days/{day}", s.dayBarrier)
 	return m
 }
 

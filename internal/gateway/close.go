@@ -48,3 +48,20 @@ func (s *Service) closeDay(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusAccepted, map[string]string{"state": state})
 	}
 }
+
+func (s *Service) dayBarrier(w http.ResponseWriter, r *http.Request) {
+	day := r.PathValue("day")
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		failure(w, http.StatusBadRequest, "INVALID_DAY")
+		return
+	}
+	status, err := s.DB.CloseBarrierStatus(r.Context(), r.PathValue("run"), day)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		failure(w, http.StatusNotFound, "UNKNOWN_RUN")
+	case err != nil:
+		failure(w, http.StatusServiceUnavailable, "RETRY")
+	default:
+		reply(w, http.StatusOK, status)
+	}
+}
