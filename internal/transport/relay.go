@@ -69,8 +69,11 @@ func RelayOnce(ctx context.Context, s *store.Store, p *kgo.Client) (int, error) 
 	}
 	err = rows.Err()
 	rows.Close()
-	if err != nil || len(lanes) == 0 {
+	if err != nil {
 		return 0, err
+	}
+	if len(lanes) == 0 {
+		return 0, s.CaptureSealOffsets(ctx)
 	}
 	var mu sync.Mutex
 	var acked []item
@@ -111,7 +114,7 @@ func RelayOnce(ctx context.Context, s *store.Store, p *kgo.Client) (int, error) 
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
-	return len(acked), nil
+	return len(acked), s.CaptureSealOffsets(ctx)
 }
 
 // Relay sends outbox rows until ctx ends: immediately while rows remain,

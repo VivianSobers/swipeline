@@ -59,6 +59,9 @@ func (s *Store) RequestClose(ctx context.Context, runID, day string, request Clo
 			return "", ErrCloseConflict
 		}
 		if state != "OPEN" {
+			if err = captureSealOffsets(ctx, tx); err != nil {
+				return "", err
+			}
 			return state, tx.Commit()
 		}
 	}
@@ -87,6 +90,9 @@ func (s *Store) RequestClose(ctx context.Context, runID, day string, request Clo
 		return "", err
 	}
 	if err = verifyBarrier(ctx, tx, runID, day, epoch, request); err != nil {
+		return "", err
+	}
+	if err = captureSealOffsets(ctx, tx); err != nil {
 		return "", err
 	}
 	return "CLOSING", tx.Commit()
