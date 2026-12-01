@@ -19,6 +19,7 @@ try:
         TABLE_SETTLEMENT_POSTINGS,
         TABLE_TRANSACTIONS,
         is_hudi_table,
+        HudiPostingTable,
     )
     from batch.journal import ingest_journal, parse_event_envelope
     from batch.kafka_consumer import read_kafka_range
@@ -35,7 +36,8 @@ except ImportError:
         TABLE_SETTLEMENT_POSTINGS,
         TABLE_TRANSACTIONS,
         is_hudi_table,
-    ) = (None,) * 8
+        HudiPostingTable,
+    ) = (None,) * 9
     (
         ingest_journal,
         parse_event_envelope,
@@ -108,7 +110,7 @@ def _offsets_cover(actual, required):
 
 
 def poll_close_days(spark, coordinator, brokers=None):
-    """Capture stable canonical frontiers and verify postings before returning ready days."""
+    """Freeze verified posting snapshots after the canonical frontier completes."""
     brokers = brokers or os.environ.get("KAFKA_BROKERS", "kafka:9092")
     if not coordinator.acquire_advisory_lock(BATCH_WRITER_LOCK_KEY):
         return []
@@ -142,10 +144,15 @@ def poll_close_days(spark, coordinator, brokers=None):
             states, accepted = reconstruct_transaction_chains(spark, events)
             actual = read_snapshot(spark, TABLE_SETTLEMENT_POSTINGS, set(), "posting_id")
             try:
-                verify_day_postings(day["run_id"], day["day"], states, accepted, list(actual.values()))
+                summary = verify_day_postings(day["run_id"], day["day"], states, accepted, list(actual.values()))
             except ValueError as exc:
                 coordinator.block_close_day(day["run_id"], day["day"], str(exc))
                 continue
+            postings = HudiPostingTable(spark)
+            instant = coordinator.record_posting_snapshot(
+                day["run_id"], day["day"], postings.latest_instant(), summary)
+            postings.savepoint(instant)
+            coordinator.freeze_close_day(day["run_id"], day["day"])
             ready.append((day["run_id"], day["day"]))
         return ready
     finally:
@@ -290,7 +297,7 @@ def process_postings(
         rows.append(row)
 
     postings_df = spark.createDataFrame(rows, schema=SCHEMA_SETTLEMENT_POSTINGS)
-    return upsert_postings(spark, postings_df, table_path=postings_table)
+    return upsert_postings(spark, postings_df, table_path=postings_table, coordinator=coordinator)
 
 
 def read_snapshot(spark, path, tx_ids, key, record_ids=None):

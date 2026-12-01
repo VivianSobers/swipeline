@@ -183,6 +183,7 @@ class TestPostingsFee(unittest.TestCase):
         from batch.session import get_spark_session
         from batch.hudi_tables import SCHEMA_SETTLEMENT_POSTINGS
         from batch.postings import upsert_postings
+        from unittest.mock import MagicMock
 
         spark = get_spark_session("test-upsert-postings")
         temp_dir = tempfile.mkdtemp()
@@ -206,7 +207,9 @@ class TestPostingsFee(unittest.TestCase):
                 "batch-01",  # batch_id
             )
             df = spark.createDataFrame([row], schema=SCHEMA_SETTLEMENT_POSTINGS)
-            instant = upsert_postings(spark, df, table_path=table_path)
+            coordinator = MagicMock()
+            coordinator.get_protected_posting_dates.return_value = set()
+            instant = upsert_postings(spark, df, table_path=table_path, coordinator=coordinator)
             self.assertIsNotNone(instant)
             self.assertTrue(len(str(instant)) > 0)
 

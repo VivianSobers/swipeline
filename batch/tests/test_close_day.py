@@ -43,6 +43,13 @@ class CloseTable:
         self.saved += 1
         return offsets
 
+    def record_posting_snapshot(self, run_id, day, instant, summary):
+        assert self.locked
+        return instant
+
+    def freeze_close_day(self, run_id, day):
+        assert self.locked
+
     def get_latest_offsets(self):
         return self.completed
 
@@ -52,6 +59,9 @@ class CloseTable:
 
 class TestCloseDay(unittest.TestCase):
     def setUp(self):
+        client = patch.object(worker, "HudiPostingTable")
+        client.start().return_value.latest_instant.return_value = "instant"
+        self.addCleanup(client.stop)
         snapshot = patch.object(worker, "read_snapshot", return_value={})
         snapshot.start()
         self.addCleanup(snapshot.stop)

@@ -162,6 +162,39 @@ class BatchCoordinator:
             cur.execute("""UPDATE close_days SET blocked_reason = %s, updated_at = clock_timestamp()
                 WHERE run_id = %s AND day = %s AND state = 'CLOSING'""", (reason, run_id, day))
 
+    def record_posting_snapshot(self, run_id, day, instant, summary):
+        if not instant:
+            raise RuntimeError("Missing posting snapshot instant")
+        with self._get_connection().cursor() as cur:
+            cur.execute("""UPDATE close_days
+                SET posting_instant = COALESCE(posting_instant, %s),
+                    posting_count = %s, posting_digest = %s, updated_at = clock_timestamp()
+                WHERE run_id = %s AND day = %s AND state = 'CLOSING'
+                    AND canonical_offsets IS NOT NULL AND blocked_reason = ''
+                    AND (posting_instant IS NULL OR (posting_count = %s AND posting_digest = %s))
+                RETURNING posting_instant""",
+                (instant, summary["count"], summary["sum"], run_id, day, summary["count"], summary["sum"]))
+            row = cur.fetchone()
+            if not row:
+                raise RuntimeError("Conflicting or unavailable posting snapshot")
+            return row[0]
+
+    def freeze_close_day(self, run_id, day):
+        with self._get_connection().cursor() as cur:
+            cur.execute("""UPDATE close_days SET state = 'FROZEN', updated_at = clock_timestamp()
+                WHERE run_id = %s AND day = %s AND state = 'CLOSING' AND blocked_reason = ''
+                    AND posting_instant IS NOT NULL AND posting_count IS NOT NULL
+                    AND posting_digest IS NOT NULL RETURNING day""", (run_id, day))
+            if not cur.fetchone():
+                raise RuntimeError("No posting snapshot to freeze")
+
+    def get_protected_posting_dates(self):
+        with self._get_connection().cursor() as cur:
+            cur.execute("""SELECT DISTINCT day::text FROM close_days
+                WHERE state IN ('FROZEN', 'COMPLETE')
+                    OR (state = 'CLOSING' AND posting_instant IS NOT NULL)""")
+            return {row[0] for row in cur.fetchall()}
+
     def persist_posting_assignments(self, batch_id: str, assignments: dict) -> dict:
         """Persist full missing posting rows before writes, preserving earlier assignments."""
         conn = self._get_connection()

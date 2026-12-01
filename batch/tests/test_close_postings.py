@@ -76,6 +76,11 @@ def journal_rows():
 
 
 class TestClosePostingGate(unittest.TestCase):
+    def setUp(self):
+        client = patch.object(worker, "HudiPostingTable")
+        client.start().return_value.latest_instant.return_value = "instant"
+        self.addCleanup(client.stop)
+
     def test_poll_reconstructs_journal_and_persists_mismatch_under_lock(self):
         for actual, ready in (({}, False), ({POSTING["posting_id"]: POSTING}, True)):
             with self.subTest(ready=ready):

@@ -45,7 +45,9 @@ class TestClosePostingsDatabase(unittest.TestCase):
                 return journal_rows()
             return {POSTING["posting_id"]: POSTING} if path == worker.TABLE_SETTLEMENT_POSTINGS else {}
 
-        with patch.object(worker, "read_snapshot", side_effect=matched):
+        with patch.object(worker, "read_snapshot", side_effect=matched), \
+                patch.object(worker, "HudiPostingTable") as client:
+            client.return_value.latest_instant.return_value = "instant"
             self.assertEqual(worker.poll_close_days(None, coordinator), [("run-1", DAY)])
 
 

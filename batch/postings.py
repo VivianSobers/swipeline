@@ -110,6 +110,7 @@ def upsert_postings(
     spark,
     postings_df,
     table_path: str | None = None,
+    coordinator=None,
 ) -> str:
     """Inserts or upserts financial postings into TABLE_SETTLEMENT_POSTINGS partitioned by posting_date."""
     from batch.hudi_tables import TABLE_SETTLEMENT_POSTINGS, write_hudi_table
@@ -120,6 +121,7 @@ def upsert_postings(
         "settlement_postings",
         path=target_path,
         operation="insert",
+        coordinator=coordinator,
     )
     res_df = spark.read.format("hudi").load(target_path)
     latest_instant = res_df.agg({"_hoodie_commit_time": "max"}).collect()[0][0]

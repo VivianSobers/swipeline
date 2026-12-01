@@ -119,6 +119,7 @@ HUDI_OPTIONS_SETTLEMENT_POSTINGS = {
     "hoodie.datasource.write.partitionpath.field": PARTITION_SETTLEMENT_POSTINGS,
     "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
     "hoodie.datasource.write.operation": "upsert",
+    "hoodie.archive.beyond.savepoint": "false",
 }
 
 
@@ -168,6 +169,7 @@ def write_hudi_table(
     table_name: str,
     path: str | None = None,
     operation: str = "upsert",
+    coordinator=None,
 ) -> None:
     """Writes a DataFrame to the specified Hudi COW table using declared table options."""
     options_map = {
@@ -188,9 +190,70 @@ def write_hudi_table(
     options = dict(base_options)
     options["hoodie.datasource.write.operation"] = operation
 
-    (
-        df.write.format("hudi")
-        .options(**options)
-        .mode("append")
-        .save(target_path)
-    )
+    if table_name != "settlement_postings":
+        df.write.format("hudi").options(**options).mode("append").save(target_path)
+        return
+    from batch.db import BatchCoordinator
+    table = coordinator or BatchCoordinator()
+    locked = False
+    try:
+        locked = table.acquire_advisory_lock()
+        if not locked:
+            raise RuntimeError("Posting writer lock is busy")
+        protected = table.get_protected_posting_dates()
+        if protected:
+            if operation not in ("insert", "upsert", "delete"):
+                raise RuntimeError("Frozen posting date prevents bulk mutation")
+            incoming = [row.asDict() for row in df.collect()]
+            existing = {}
+            if is_hudi_table(df.sparkSession, target_path):
+                snapshot = df.sparkSession.read.format("hudi").load(target_path)
+                rows = snapshot.filter(snapshot.posting_id.isin([row["posting_id"] for row in incoming]))
+                existing = {row.posting_id: row.asDict() for row in rows.collect()}
+            writable = []
+            for row in incoming:
+                previous = existing.get(row["posting_id"])
+                if (row["posting_date"] in protected
+                        or previous and previous["posting_date"] in protected):
+                    if (operation == "delete" or previous is None
+                            or any(previous.get(key) != value for key, value in row.items())):
+                        raise RuntimeError("Frozen posting date cannot be modified")
+                else:
+                    writable.append(row)
+            if not writable:
+                return
+            df = df.sparkSession.createDataFrame(writable, df.schema)
+        df.write.format("hudi").options(**options).mode("append").save(target_path)
+    finally:
+        if locked:
+            table.release_advisory_lock()
+        if coordinator is None:
+            table.close()
+
+
+class HudiPostingTable:
+    def __init__(self, spark, path=TABLE_SETTLEMENT_POSTINGS):
+        self.spark = spark
+        self.path = path
+
+    def latest_instant(self):
+        init_tables(self.spark, {"settlement_postings": self.path})
+        sc = self.spark.sparkContext
+        jvm = sc._jvm
+        conf = jvm.org.apache.hudi.storage.hadoop.HadoopStorageConfiguration(sc._jsc.hadoopConfiguration())
+        meta = jvm.org.apache.hudi.common.table.HoodieTableMetaClient.builder().setConf(conf).setBasePath(self.path).build()
+        instant = meta.getCommitsTimeline().filterCompletedInstants().lastInstant()
+        if not instant.isPresent():
+            raise RuntimeError("Missing completed posting instant")
+        return instant.get().requestedTime()
+
+    def savepoint(self, instant):
+        path = self.path.replace("'", "''")
+        saved = self.spark.sql(f"CALL show_savepoints(path => '{path}')").collect()
+        if instant in {row[0] for row in saved}:
+            return
+        instant = instant.replace("'", "''")
+        result = self.spark.sql(
+            f"CALL create_savepoint(path => '{path}', commit_time => '{instant}')").collect()
+        if not result or result[0][0] is not True:
+            raise RuntimeError("Posting savepoint failed")
