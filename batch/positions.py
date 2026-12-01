@@ -1,3 +1,78 @@
+import hashlib
+import json
+
+
+def _checksum(value):
+    content = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def write_positions(spark, coordinator, run_id, day, positions, table_path=None):
+    """Verify immutable keyed results before publishing the complete manifest."""
+    from batch.hudi_tables import (
+        HUDI_OPTIONS_SETTLEMENT_POSITIONS, SCHEMA_SETTLEMENT_POSITIONS,
+        TABLE_SETTLEMENT_POSITIONS, is_hudi_table,
+    )
+
+    if not coordinator.acquire_advisory_lock():
+        raise RuntimeError("Position writer lock is busy")
+    try:
+        manifest = coordinator.get_settlement_manifest(run_id, day)
+        if manifest["state"] not in ("FROZEN", "COMPLETE"):
+            raise RuntimeError("Positions require a frozen manifest")
+        frozen = {key: value for key, value in manifest.items()
+                  if key not in ("state", "positions_instant", "positions_checksum")}
+        manifest_hash = _checksum(dict(frozen, run_id=run_id, day=day))
+        rows = []
+        keys = set()
+        for position in sorted(positions, key=lambda row: (row["bank_id"], row["currency"])):
+            key = (position["bank_id"], position["currency"])
+            if key in keys:
+                raise ValueError("Duplicate position key")
+            keys.add(key)
+            row = dict(position, position_id=_checksum([run_id, day, *key]),
+                       run_id=run_id, settlement_date=day, result_revision=1,
+                       manifest_hash=manifest_hash)
+            row["business_checksum"] = _checksum(row)
+            rows.append(row)
+        if not rows:
+            raise ValueError("Positions require reference rows")
+        checksum = _checksum(rows)
+        if manifest["state"] == "COMPLETE" and manifest["positions_checksum"] != checksum:
+            raise RuntimeError("Conflicting complete day positions")
+        path = table_path or TABLE_SETTLEMENT_POSITIONS
+
+        def snapshot():
+            if not is_hudi_table(spark, path):
+                return []
+            frame = spark.read.format("hudi").load(path)
+            return [row.asDict() for row in frame.filter(
+                (frame.run_id == run_id) & (frame.settlement_date == day)
+            ).select(*SCHEMA_SETTLEMENT_POSITIONS.fieldNames(), "_hoodie_commit_time").collect()]
+
+        existing = snapshot()
+        if not existing and manifest["state"] == "FROZEN":
+            frame = spark.createDataFrame(rows, SCHEMA_SETTLEMENT_POSITIONS)
+            frame.write.format("hudi").options(**HUDI_OPTIONS_SETTLEMENT_POSITIONS).mode("append").save(path)
+            existing = snapshot()
+        actual = sorted(({key: value for key, value in row.items() if key != "_hoodie_commit_time"}
+                         for row in existing), key=lambda row: (row["bank_id"], row["currency"]))
+        if actual != rows:
+            raise RuntimeError("Conflicting persisted positions")
+        instants = {row["_hoodie_commit_time"] for row in existing}
+        if len(instants) != 1 or not next(iter(instants)):
+            raise RuntimeError("Conflicting position commit instants")
+        instant = next(iter(instants))
+        if manifest["state"] == "COMPLETE":
+            if manifest["positions_instant"] != instant:
+                raise RuntimeError("Conflicting complete day position instant")
+        else:
+            coordinator.complete_settlement(run_id, day, instant, checksum)
+        return instant, checksum
+    finally:
+        coordinator.release_advisory_lock()
+
+
 def compute_positions(postings, bank_ids, currencies):
     """Aggregate verified monetary postings against the frozen reference sets."""
     positions = {

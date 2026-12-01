@@ -10,6 +10,7 @@ from pyspark.sql.types import (
 TABLE_TRANSACTIONS = "s3a://swipeline/ledger/transactions"
 TABLE_LEDGER_EVENTS = "s3a://swipeline/ledger/ledger_events"
 TABLE_SETTLEMENT_POSTINGS = "s3a://swipeline/ledger/settlement_postings"
+TABLE_SETTLEMENT_POSITIONS = "s3a://swipeline/ledger/settlement_positions"
 
 # Hudi record key, precombine key, and partition field names
 KEY_TRANSACTIONS = "transaction_id"
@@ -93,6 +94,25 @@ SCHEMA_SETTLEMENT_POSTINGS = StructType(
         StructField("batch_id", StringType(), False),
     ]
 )
+
+SCHEMA_SETTLEMENT_POSITIONS = StructType(
+    [StructField(name, StringType(), False) for name in (
+        "position_id", "run_id", "settlement_date", "bank_id", "currency",
+        "manifest_hash", "business_checksum",
+    )] + [StructField(name, LongType(), False) for name in (
+        "result_revision", "gross_receivable", "gross_payable",
+        "interchange_receivable", "interchange_payable", "net_receivable", "posting_count",
+    )]
+)
+
+HUDI_OPTIONS_SETTLEMENT_POSITIONS = {
+    "hoodie.table.name": "settlement_positions",
+    "hoodie.datasource.write.recordkey.field": "position_id",
+    "hoodie.datasource.write.precombine.field": "result_revision",
+    "hoodie.datasource.write.partitionpath.field": "settlement_date",
+    "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+    "hoodie.datasource.write.operation": "upsert",
+}
 
 HUDI_OPTIONS_TRANSACTIONS = {
     "hoodie.table.name": "transactions",

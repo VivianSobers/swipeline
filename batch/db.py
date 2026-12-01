@@ -195,6 +195,35 @@ class BatchCoordinator:
                     OR (state = 'CLOSING' AND posting_instant IS NOT NULL)""")
             return {row[0] for row in cur.fetchall()}
 
+    def get_settlement_manifest(self, run_id, day):
+        with self._get_connection().cursor() as cur:
+            cur.execute("""SELECT state, sealed_epoch, request_json, seal_offsets,
+                    canonical_offsets, posting_instant, posting_count, posting_digest,
+                    positions_instant, positions_checksum
+                FROM close_days WHERE run_id = %s AND day = %s AND blocked_reason = ''""",
+                (run_id, day))
+            row = cur.fetchone()
+            if not row:
+                raise RuntimeError("Unavailable settlement manifest")
+            return dict(zip(("state", "sealed_epoch", "request_json", "seal_offsets",
+                             "canonical_offsets", "posting_instant", "posting_count", "posting_digest",
+                             "positions_instant", "positions_checksum"), row))
+
+    def complete_settlement(self, run_id, day, instant, checksum):
+        if not instant or not checksum:
+            raise ValueError("Missing position instant or checksum")
+        with self._get_connection().cursor() as cur:
+            cur.execute("""UPDATE close_days
+                SET positions_instant = %s, positions_checksum = %s,
+                    state = 'COMPLETE', updated_at = clock_timestamp()
+                WHERE run_id = %s AND day = %s AND blocked_reason = ''
+                    AND (state = 'FROZEN' OR (state = 'COMPLETE'
+                        AND positions_instant = %s AND positions_checksum = %s))
+                RETURNING positions_instant, positions_checksum""",
+                (instant, checksum, run_id, day, instant, checksum))
+            if not cur.fetchone():
+                raise RuntimeError("Conflicting positions or unavailable frozen manifest")
+
     def persist_posting_assignments(self, batch_id: str, assignments: dict) -> dict:
         """Persist full missing posting rows before writes, preserving earlier assignments."""
         conn = self._get_connection()
