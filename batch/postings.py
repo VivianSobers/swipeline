@@ -81,6 +81,16 @@ def reconstruct_postings(
     return postings
 
 
+def posting_digests(run_id, day, rows):
+    entries = []
+    for row in rows:
+        content = json.dumps({key: row.get(key) for key in POSTING_CONTENT_FIELDS},
+                             sort_keys=True, separators=(",", ":"))
+        entries.append({"kind": "posting", "id": row["posting_id"],
+                        "payload_hash": hashlib.sha256(content.encode("utf-8")).hexdigest()})
+    return compute(run_id, day, entries)
+
+
 def verify_day_postings(run_id, day, states, accepted, actual):
     """Compare independently reconstructed monetary rows with a day's stored content."""
     expected = [p for tid, tx in states.items() if tx["run_id"] == run_id
@@ -88,17 +98,8 @@ def verify_day_postings(run_id, day, states, accepted, actual):
                 if p["posting_date"] == day]
     actual = [p for p in actual if p["run_id"] == run_id and p["posting_date"] == day]
 
-    def digest(rows):
-        entries = []
-        for row in rows:
-            content = json.dumps({key: row.get(key) for key in POSTING_CONTENT_FIELDS},
-                                 sort_keys=True, separators=(",", ":"))
-            entries.append({"kind": "posting", "id": row["posting_id"],
-                            "payload_hash": hashlib.sha256(content.encode("utf-8")).hexdigest()})
-        return compute(run_id, day, entries)
-
-    expected_ids, expected_content = digest(expected)
-    actual_ids, actual_content = digest(actual)
+    expected_ids, expected_content = posting_digests(run_id, day, expected)
+    actual_ids, actual_content = posting_digests(run_id, day, actual)
     if (len(actual) != len(expected) or actual_ids != expected_ids
             or actual_content != expected_content):
         raise ValueError(f"Posting mismatch: expected count={len(expected)} digest={expected_content['sum']}; "
@@ -126,4 +127,3 @@ def upsert_postings(
     res_df = spark.read.format("hudi").load(target_path)
     latest_instant = res_df.agg({"_hoodie_commit_time": "max"}).collect()[0][0]
     return str(latest_instant)
-

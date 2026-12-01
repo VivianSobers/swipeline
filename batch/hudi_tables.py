@@ -238,14 +238,38 @@ class HudiPostingTable:
 
     def latest_instant(self):
         init_tables(self.spark, {"settlement_postings": self.path})
+        instant = self._completed_timeline().lastInstant()
+        if not instant.isPresent():
+            raise RuntimeError("Missing completed posting instant")
+        return instant.get().requestedTime()
+
+    def _completed_timeline(self):
         sc = self.spark.sparkContext
         jvm = sc._jvm
         conf = jvm.org.apache.hudi.storage.hadoop.HadoopStorageConfiguration(sc._jsc.hadoopConfiguration())
         meta = jvm.org.apache.hudi.common.table.HoodieTableMetaClient.builder().setConf(conf).setBasePath(self.path).build()
-        instant = meta.getCommitsTimeline().filterCompletedInstants().lastInstant()
-        if not instant.isPresent():
-            raise RuntimeError("Missing completed posting instant")
-        return instant.get().requestedTime()
+        return meta.getCommitsTimeline().filterCompletedInstants()
+
+    def read_frozen(self, run_id, day, frozen_posting_instant, posting_count, posting_digest):
+        from batch.postings import posting_digests
+
+        try:
+            if (not frozen_posting_instant or not is_hudi_table(self.spark, self.path)
+                    or not self._completed_timeline().containsInstant(frozen_posting_instant)):
+                raise ValueError("Missing completed posting instant")
+            snapshot = (self.spark.read.format("hudi")
+                        .option("as.of.instant", frozen_posting_instant).load(self.path))
+            rows = [row.asDict() for row in snapshot.filter(
+                (snapshot.posting_date == day) & (snapshot.run_id == run_id)
+            ).select(*SCHEMA_SETTLEMENT_POSTINGS.fieldNames()).collect()]
+            _, content = posting_digests(run_id, day, rows)
+        except Exception as exc:
+            raise RuntimeError(f"Frozen posting integrity error: unavailable snapshot "
+                               f"{run_id}/{day} at {frozen_posting_instant}") from exc
+        if len(rows) != posting_count or content != {"count": posting_count, "sum": posting_digest}:
+            raise RuntimeError(f"Frozen posting integrity error: expected count={posting_count} "
+                               f"digest={posting_digest}; actual count={len(rows)} digest={content['sum']}")
+        return rows
 
     def savepoint(self, instant):
         path = self.path.replace("'", "''")
