@@ -7,6 +7,26 @@ def _checksum(value):
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def rerun_complete_day(spark, coordinator, run_id, day, bank_ids, currencies,
+                       posting_table=None, table_path=None):
+    """Recompute a published day from verified frozen inputs without writing."""
+    from batch.hudi_tables import HudiPostingTable
+
+    if not coordinator.acquire_advisory_lock():
+        raise RuntimeError("Settlement rerun lock is busy")
+    try:
+        manifest = coordinator.get_settlement_manifest(run_id, day)
+        if manifest["state"] != "COMPLETE":
+            raise RuntimeError("Settlement rerun requires a complete day")
+        table = posting_table if posting_table is not None else HudiPostingTable(spark)
+        postings = table.read_frozen(run_id, day, manifest["posting_instant"],
+                                     manifest["posting_count"], manifest["posting_digest"])
+        positions = compute_positions(postings, bank_ids, currencies)
+        return write_positions(spark, coordinator, run_id, day, positions, table_path=table_path)
+    finally:
+        coordinator.release_advisory_lock()
+
+
 def write_positions(spark, coordinator, run_id, day, positions, table_path=None):
     """Verify immutable keyed results before publishing the complete manifest."""
     from batch.hudi_tables import (
