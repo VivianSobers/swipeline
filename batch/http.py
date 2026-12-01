@@ -24,6 +24,29 @@ def create_server(spark, coordinator_factory, address=('0.0.0.0', 8080)):
             self.wfile.write(body)
 
         def do_POST(self):
+            if urlsplit(self.path).path == '/settle':
+                from batch.worker import parse_day, settle_day
+                import argparse
+
+                try:
+                    data = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
+                    if not isinstance(data, dict) or not isinstance(data.get('run_id'), str) or not data['run_id']:
+                        raise ValueError('run_id is required')
+                    day = parse_day(data.get('day'))
+                except (ValueError, argparse.ArgumentTypeError):
+                    self.reply(400, {'error': 'run_id and day YYYY-MM-DD are required'})
+                    return
+                coordinator = coordinator_factory()
+                try:
+                    instant, checksum = settle_day(spark, coordinator, data['run_id'], day)
+                    response = (200, {'positions_instant': instant, 'positions_checksum': checksum})
+                except Exception:
+                    logger.exception('Settlement request failed')
+                    response = (500, {'error': 'settlement failed'})
+                finally:
+                    coordinator.close()
+                self.reply(*response)
+                return
             if urlsplit(self.path).path != '/batch':
                 self.reply(404, {'error': 'unknown route'})
                 return

@@ -36,6 +36,9 @@ class CloseTable:
         self.polls += 1
         return [copy.deepcopy(self.day)]
 
+    def get_settlement_days(self, day):
+        return []
+
     def persist_canonical_offsets(self, run_id, day, offsets):
         assert self.locked
         assert (run_id, day) == ("run-1", "2026-10-08")

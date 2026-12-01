@@ -195,6 +195,22 @@ class BatchCoordinator:
                     OR (state = 'CLOSING' AND posting_instant IS NOT NULL)""")
             return {row[0] for row in cur.fetchall()}
 
+    def get_settlement_days(self, day):
+        with self._get_connection().cursor() as cur:
+            cur.execute("""SELECT run_id, day::text FROM close_days
+                WHERE day = %s AND state = 'FROZEN' AND blocked_reason = ''
+                    AND seal_offsets IS NOT NULL AND canonical_offsets IS NOT NULL
+                ORDER BY run_id""", (day,))
+            return cur.fetchall()
+
+    def get_settlement_reference(self, run_id):
+        with self._get_connection().cursor() as cur:
+            cur.execute("SELECT config_json->>'reference_version' FROM runs WHERE run_id = %s", (run_id,))
+            row = cur.fetchone()
+            if not row or row[0] != "synthetic-reference-v1":
+                raise RuntimeError("Unavailable settlement reference version")
+            return ["bank-0", "bank-1", "bank-2", "bank-3"], ["USD"]
+
     def get_settlement_manifest(self, run_id, day):
         with self._get_connection().cursor() as cur:
             cur.execute("""SELECT state, sealed_epoch, request_json, seal_offsets,

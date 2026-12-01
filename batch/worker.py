@@ -1,5 +1,6 @@
 import argparse
 import datetime
+import json
 import logging
 import os
 import signal
@@ -444,7 +445,57 @@ def parse_args(argv=None):
         default="60s",
         help="Poll interval (e.g. 60s, 30s, 10)",
     )
+    commands = parser.add_subparsers(dest="command")
+    settle = commands.add_parser("settle", help="Settle a frozen day through the running worker")
+    settle.add_argument("--run-id", required=True)
+    settle.add_argument("--day", required=True, type=parse_day)
     return parser.parse_args(argv)
+
+
+def parse_day(value):
+    try:
+        if datetime.date.fromisoformat(value).isoformat() == value:
+            return value
+    except (ValueError, TypeError):
+        pass
+    raise argparse.ArgumentTypeError("day must be YYYY-MM-DD")
+
+
+def settle_day(spark, coordinator, run_id, day):
+    from batch.positions import compute_positions, rerun_complete_day, write_positions
+
+    if not coordinator.acquire_advisory_lock(BATCH_WRITER_LOCK_KEY):
+        raise RuntimeError("Settlement writer is busy")
+    try:
+        manifest = coordinator.get_settlement_manifest(run_id, day)
+        if manifest["state"] not in ("FROZEN", "COMPLETE"):
+            raise RuntimeError("Settlement requires a frozen day")
+        offsets = manifest["canonical_offsets"]
+        if (manifest["seal_offsets"] is None or offsets is None
+                or not _offsets_cover(coordinator.get_latest_offsets(), offsets)
+                or any(start < offsets.get(topic, {}).get(partition, 0)
+                       for batch in coordinator.get_incomplete_batch_offsets()
+                       for topic, parts in batch.items() for partition, start in parts.items())):
+            raise RuntimeError("Settlement ingestion frontier is incomplete")
+        banks, currencies = coordinator.get_settlement_reference(run_id)
+        if manifest["state"] == "COMPLETE":
+            return rerun_complete_day(spark, coordinator, run_id, day, banks, currencies)
+        postings = HudiPostingTable(spark).read_frozen(
+            run_id, day, manifest["posting_instant"], manifest["posting_count"], manifest["posting_digest"])
+        positions = compute_positions(postings, banks, currencies)
+        return write_positions(spark, coordinator, run_id, day, positions)
+    finally:
+        coordinator.release_advisory_lock(BATCH_WRITER_LOCK_KEY)
+
+
+def schedule_settlements(spark, coordinator, now=None):
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    day = (now.astimezone(datetime.timezone.utc).date() - datetime.timedelta(days=1)).isoformat()
+    settled = []
+    for run_id, day in coordinator.get_settlement_days(day):
+        settle_day(spark, coordinator, run_id, day)
+        settled.append((run_id, day))
+    return settled
 
 
 def parse_interval_seconds(val: str) -> int:
@@ -471,6 +522,7 @@ def run_loop(
         try:
             run_batch(spark, coordinator)
             poll_close_days(spark, coordinator)
+            schedule_settlements(spark, coordinator)
         except Exception as e:
             logger.exception("Error running batch: %s", e)
             if once:
@@ -488,6 +540,15 @@ def run_loop(
 
 def main():
     args = parse_args()
+    if args.command == "settle":
+        from urllib.request import Request, urlopen
+
+        url = os.environ.get("BATCH_WORKER_URL", "http://localhost:8080").rstrip("/")
+        request = Request(url + "/settle", data=json.dumps({"run_id": args.run_id, "day": args.day}).encode(),
+                          headers={"Content-Type": "application/json"})
+        with urlopen(request) as response:
+            print(response.read().decode())
+        return
     interval_secs = parse_interval_seconds(args.poll)
 
     from batch.session import get_spark_session
@@ -527,4 +588,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
